@@ -13,11 +13,9 @@ WaveShell AU and VST3 use different naming conventions:
   AU:   WaveShell1-AU 16.7.component
   VST3: WaveShell1-VST3 16.7.vst3
 
-The base-name matcher sees these as different plugins, so they're
-hardcoded in WAVES_AU_DUPES.  The AU is removed when AU removal is
-enabled (default behaviour).
+AU WaveShells are always kept, whatever their version.
 
-Old WaveShell versions (e.g. 16.6 when 16.7 is installed) are listed
+Old VST3 WaveShell versions (e.g. 16.6 when 16.7 is installed) are listed
 in WAVES_OBSOLETE and always removed.
 
 
@@ -95,7 +93,6 @@ When Waves releases a new major version (e.g. V17):
 
   - Update WAVES_PLUGINS_SYSTEM / WAVES_PLUGINS_USER paths
   - Update WAVES_OBSOLETE with old WaveShell version numbers
-  - Update WAVES_AU_DUPES with new WaveShell AU name
   - Re-scan installed plugins to update WAVES_NON_PRODUCTION
     and WAVES_MONO_REDUNDANT lists
   - Run: auval -a | grep -i wav   (to see registered AU components)

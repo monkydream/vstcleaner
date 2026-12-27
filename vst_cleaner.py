@@ -5,19 +5,20 @@ Defaults to /tmp/removed_plugins and falls back to /tmp/removed_plugins_<user>.
 
 Removes (match by bundle base name, case-insensitive):
   - Non-VST3 bundles with a matching VST3 name (VST2, AAX, CLAP)
-  - AU (.component) by default (skip with 'skipau' argument)
-  - Old Waves WaveShell versions and AU format dupes
+  - Old Waves WaveShell VST3 versions
   - Non-production Waves plugins (surround, broadcast, live sound, etc.)
   - Redundant Waves mono and surround sub-components
 
 Keeps:
   - Any format that doesn't have a VST3 duplicate
   - VST3 bundles (always preferred)
-  - AU plugins (only when 'skipau' is specified)
+  - AU plugins (.component), instruments and effects, always
+  - Waves virtual instruments (their AU versions depend on the bundles)
+  - Older FabFilter versions (e.g. Pro-Q 2 alongside Pro-Q 3)
   - VSX plugin (exact name "VSX", never removed)
 
 Options:
-  skipau         — Keep AU/Components (don't remove them)
+  skipau         — Accepted for compatibility; AUs are always kept
   skipwavesmono  — Skip stripping Waves mono sub-components
 """
 
@@ -36,7 +37,6 @@ import sys
 import uuid
 from datetime import datetime
 from pathlib import Path
-from specifics.fabfilter import find_obsolete as find_obsolete_fabfilter
 
 CACHE_FILE = Path(__file__).resolve().parent / ".cache"
 CACHE_VERSION = 1
@@ -320,13 +320,11 @@ def run_with_sudo_retry(
 
 # System-level plugin directories
 SYSTEM_VST_PATH = Path("/Library/Audio/Plug-Ins/VST")
-SYSTEM_COMPONENTS_PATH = Path("/Library/Audio/Plug-Ins/Components")
 SYSTEM_AAX_PATH = Path("/Library/Application Support/Avid/Audio/Plug-Ins")
 SYSTEM_CLAP_PATH = Path("/Library/Audio/Plug-Ins/CLAP")
 
 # User-level plugin directories
 USER_VST_PATH = Path.home() / "Library/Audio/Plug-Ins/VST"
-USER_COMPONENTS_PATH = Path.home() / "Library/Audio/Plug-Ins/Components"
 USER_AAX_PATH = Path.home() / "Library/Application Support/Avid/Audio/Plug-Ins"
 USER_CLAP_PATH = Path.home() / "Library/Audio/Plug-Ins/CLAP"
 
@@ -339,26 +337,15 @@ DEFAULT_TMP_PATH = Path("/tmp/removed_plugins")
 # ---------------------------------------------------------------------------
 # Waves-specific duplicate handling
 # ---------------------------------------------------------------------------
-# WaveShell AU and VST3 use different naming conventions:
-#   AU:   "WaveShell1-AU 16.7.component"
-#   VST3: "WaveShell1-VST3 16.7.vst3"
-# The standard base-name matching can't catch these, so we hardcode them.
-#
 # NOTE: Waves mono/stereo sub-plugin variants (m), (s), (m->s) are all
 # registered inside the same WaveShell container and CANNOT be removed by
 # deleting files. Use your DAW's plugin manager to hide unwanted variants.
 # The full list of 229 mono-redundant Waves plugins is documented below.
 
-# Old WaveShell versions superseded by newer installs — always safe to remove.
+# Old WaveShell VST3 versions superseded by newer installs.
+# AU WaveShells are never listed here: AUs are always kept.
 WAVES_OBSOLETE: list[tuple[Path, str]] = [
     (Path("/Library/Audio/Plug-Ins/VST3"), "WaveShell1-VST3 16.6.vst3"),
-    (Path("/Library/Audio/Plug-Ins/Components"), "WaveShell1-AU 16.6.component"),
-]
-
-# WaveShell AU format duplicates (VST3 version already exists).
-# Only removed when AU removal is enabled (i.e. 'skipau' not passed).
-WAVES_AU_DUPES: list[tuple[Path, str]] = [
-    (Path("/Library/Audio/Plug-Ins/Components"), "WaveShell1-AU 16.7.component"),
 ]
 
 # Waves plugin directories (plugin bundles with ProcessXML sub-component defs)
@@ -369,8 +356,8 @@ WAVES_PLUGINS_USER = Path.home() / "Library/Preferences/Waves Preferences/Waves 
 # WaveShell rebuilds its sub-plugin list on next DAW launch.
 WAVES_SCAN_CACHE_DIR = Path.home() / "Library/Caches/Waves"
 
-# Waves plugins not relevant for FX-only workflow — surround, broadcast,
-# live sound, networking, test utilities, and all virtual instruments.
+# Waves plugins not relevant for stereo production — surround, broadcast,
+# live sound, networking and test utilities. Virtual instruments are kept.
 # Moved to tmp on each run.  See specifics/waves.txt for rationale.
 WAVES_NON_PRODUCTION: list[str] = [
     # Surround / Immersive / 360 (post-production, film, Atmos)
@@ -404,20 +391,6 @@ WAVES_NON_PRODUCTION: list[str] = [
     "Waves Stream.bundle",
     # Test utility
     "SignalGenerator.bundle",
-    # Virtual instruments (synths, samplers, pianos)
-    "Bass Fingers.bundle",
-    "Bass Slapper.bundle",
-    "Clavinet.bundle",
-    "CODEX.bundle",
-    "CR8 Sampler.bundle",
-    "Electric Grand 80.bundle",
-    "Electric200.bundle",
-    "Electric88.bundle",
-    "Element2.bundle",
-    "Flow Motion.bundle",
-    "GrandRhapsody.bundle",
-    "OVox.bundle",
-    "StudioVerse Instruments.bundle",
 ]
 
 # Waves plugins that have BOTH mono (m) and stereo (s) variants inside the
@@ -1085,7 +1058,6 @@ def remove_waves_non_production(
 def main():
     args = {arg.lower() for arg in sys.argv[1:]}
 
-    remove_au = "skipau" not in args
     strip_waves = "skipwavesmono" not in args
 
     tmp_base = resolve_tmp_base(DEFAULT_TMP_PATH)
@@ -1108,16 +1080,6 @@ def main():
         all_vst3_names,
         failures,
     )
-    if remove_au:
-        sys_comp_moved, sys_comp_bytes = remove_duplicates_by_vst3(
-            SYSTEM_COMPONENTS_PATH,
-            tmp_base / "Components",
-            ".component",
-            all_vst3_names,
-            failures,
-        )
-    else:
-        sys_comp_moved, sys_comp_bytes = [], 0
     sys_aax_moved, sys_aax_bytes = remove_duplicates_by_vst3(
         SYSTEM_AAX_PATH,
         tmp_base / "AAX",
@@ -1141,16 +1103,6 @@ def main():
         all_vst3_names,
         failures,
     )
-    if remove_au:
-        user_comp_moved, user_comp_bytes = remove_duplicates_by_vst3(
-            USER_COMPONENTS_PATH,
-            tmp_base / "Components_User",
-            ".component",
-            all_vst3_names,
-            failures,
-        )
-    else:
-        user_comp_moved, user_comp_bytes = [], 0
     user_aax_moved, user_aax_bytes = remove_duplicates_by_vst3(
         USER_AAX_PATH,
         tmp_base / "AAX_User",
@@ -1173,42 +1125,11 @@ def main():
         failures,
     )
 
-    # Waves-specific: WaveShell AU format dupes (only when AU removal enabled)
-    if remove_au:
-        waves_au_moved, waves_au_bytes = remove_hardcoded_files(
-            WAVES_AU_DUPES,
-            tmp_base / "Waves_AU_Dupes",
-            failures,
-        )
-    else:
-        waves_au_moved, waves_au_bytes = [], 0
-
     # Waves non-production plugins
     waves_np_moved, waves_np_bytes = remove_waves_non_production(
         tmp_base / "Waves_Non_Production",
         failures,
     )
-
-    # FabFilter: remove older plugin versions (e.g. Pro-Q 2 when Pro-Q 3 exists)
-    all_plugin_dirs = [
-        SYSTEM_VST3_PATH, SYSTEM_VST_PATH, SYSTEM_COMPONENTS_PATH,
-        SYSTEM_AAX_PATH, SYSTEM_CLAP_PATH,
-        USER_VST3_PATH, USER_VST_PATH, USER_COMPONENTS_PATH,
-        USER_AAX_PATH, USER_CLAP_PATH,
-    ]
-    ff_moved: list[str] = []
-    ff_bytes = 0
-    ff_dest = tmp_base / "FabFilter_Old_Versions"
-    for path in find_obsolete_fabfilter(all_plugin_dirs):
-        if not ensure_dir(ff_dest):
-            continue
-        size = get_size(path)
-        ok, error = move_path(path, ff_dest)
-        if ok:
-            ff_moved.append(path.name)
-            ff_bytes += size
-        else:
-            failures.append(f"{path} -> {error}")
 
     # Waves mono sub-component stripping (runs by default)
     waves_mono_removed = 0
@@ -1221,16 +1142,12 @@ def main():
     # Combine results
     results["VST2 dupes (System)"] = (sys_vst_moved, sys_vst_bytes)
     results["VST2 dupes (User)"] = (user_vst_moved, user_vst_bytes)
-    results["Components dupes (System)"] = (sys_comp_moved, sys_comp_bytes)
-    results["Components dupes (User)"] = (user_comp_moved, user_comp_bytes)
     results["AAX dupes (System)"] = (sys_aax_moved, sys_aax_bytes)
     results["AAX dupes (User)"] = (user_aax_moved, user_aax_bytes)
     results["CLAP dupes (System)"] = (sys_clap_moved, sys_clap_bytes)
     results["CLAP dupes (User)"] = (user_clap_moved, user_clap_bytes)
     results["Waves old versions"] = (waves_old_moved, waves_old_bytes)
-    results["Waves AU format dupes"] = (waves_au_moved, waves_au_bytes)
     results["Waves non-production"] = (waves_np_moved, waves_np_bytes)
-    results["FabFilter old versions"] = (ff_moved, ff_bytes)
 
     total_bytes = sum(b for _, b in results.values())
     total_count = sum(len(m) for m, _ in results.values())
@@ -1267,8 +1184,7 @@ def main():
                 print(f"  - {entry}")
             print()
 
-    if not remove_au:
-        print("Skipping AU/Components removal ('skipau' was specified).")
+    print("AU/Components and older FabFilter versions are always kept.")
     if not strip_waves:
         print("Skipping Waves mono stripping ('skipwavesmono' was specified).")
 
